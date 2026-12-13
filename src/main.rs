@@ -558,3 +558,41 @@ fn run(renderer: eframe::Renderer) -> eframe::Result {
         Box::new(|_cc| Ok(Box::new(App::default()))),
     )
 }
+
+fn show_error(text: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Чистильщик дубликатов")
+        .set_description(text)
+        .show();
+}
+
+fn main() -> eframe::Result {
+    if std::env::args().any(|a| a == "--wgpu") {
+        std::panic::set_hook(Box::new(|info| {
+            show_error(&format!("Критическая ошибка:\n{info}"));
+        }));
+        let result = run(eframe::Renderer::Wgpu);
+        if let Err(e) = &result {
+            show_error(&format!("Не удалось инициализировать графику.\n\n{e}"));
+        }
+        return result;
+    }
+
+    let glow = std::panic::catch_unwind(|| run(eframe::Renderer::Glow));
+    let glow_error = match glow {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => "паника при создании OpenGL-контекста".to_owned(),
+    };
+
+    match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg("--wgpu").status()) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            show_error(&format!(
+                "Не удалось инициализировать графику.\n\nOpenGL: {glow_error}\nПерезапуск: {e}"
+            ));
+            Ok(())
+        }
+    }
+}

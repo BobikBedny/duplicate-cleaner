@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 blake3 = "1.8.9"
-eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "wgpu", "default_fonts"] }
 egui_extras = "0.38.0"
 encoding_rs = "0.8.44"
 opener = { version = "0.9.0", features = ["reveal"] }
