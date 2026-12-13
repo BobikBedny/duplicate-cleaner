@@ -13,6 +13,7 @@ use std::{
 };
 
 
+const GROUP_W: f32 = 56.0;
 const MATCH_W: f32 = 110.0;
 const SIZE_W: f32 = 80.0;
 const SCROLL_RESERVE: f32 = 16.0;
@@ -256,7 +257,8 @@ impl App {
     }
 
     fn results_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(format!("Найдено: {}", self.found_entries.len()));
+        let groups = self.found_entries.last().map_or(0, |d| d.group);
+        ui.label(format!("Найдено: {} (групп: {groups})", self.found_entries.len()));
 
         if !self.found_entries.is_empty() {
             self.toolbar_ui(ui);
@@ -265,7 +267,7 @@ impl App {
             ui.label(&self.status);
         }
 
-        let rest = (ui.available_width() - MATCH_W - SIZE_W - SCROLL_RESERVE).max(300.0);
+        let rest = (ui.available_width() - GROUP_W - MATCH_W - SIZE_W - SCROLL_RESERVE).max(300.0);
         let name_w = (rest * 0.32).clamp(150.0, 400.0);
         let path_w = (rest - name_w).max(150.0);
         self.ensure_row_heights(ui, name_w, path_w);
@@ -281,11 +283,15 @@ impl App {
                 .striped(true)
                 .sense(egui::Sense::click())
                 .auto_shrink([false, false])
+                .column(Column::exact(GROUP_W))
                 .column(Column::exact(name_w))
                 .column(Column::exact(MATCH_W))
                 .column(Column::exact(SIZE_W))
                 .column(Column::remainder())
                 .header(24.0, |mut header| {
+                    header.col(|ui| {
+                        ui.strong("Группа");
+                    });
                     header.col(|ui| {
                         ui.strong("Имя");
                     });
@@ -304,6 +310,10 @@ impl App {
                         let i = row.index();
                         let d = &self.found_entries[i];
                         row.set_selected(self.selected.contains(&d.file.path));
+                        row.set_overline(i > 0 && self.found_entries[i - 1].group != d.group);
+                        row.col(|ui| {
+                            ui.label(format!("#{}", d.group));
+                        });
                         row.col(|ui| {
                             ui.add(egui::Label::new(&d.file.name).wrap());
                         });
@@ -371,6 +381,7 @@ impl App {
         ui.label(egui::RichText::new(&p.name).strong());
         ui.add(egui::Label::new(egui::RichText::new(p.path.display().to_string()).weak()).wrap());
         ui.weak(fmt_size(p.size));
+        ui.add(egui::Label::new(egui::RichText::new(format!("{:?}", p.path)).weak().small()).wrap());
         ui.separator();
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match &p.text {
@@ -533,8 +544,9 @@ fn fmt_size(bytes: u64) -> String {
     if i == 0 { format!("{bytes} Б") } else { format!("{v:.1} {}", UNITS[i]) }
 }
 
-fn main() -> eframe::Result {
+fn run(renderer: eframe::Renderer) -> eframe::Result {
     let options = eframe::NativeOptions {
+        renderer,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1400.0, 850.0])
             .with_min_inner_size([900.0, 500.0]),

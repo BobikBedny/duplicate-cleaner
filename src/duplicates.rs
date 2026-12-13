@@ -70,11 +70,12 @@ pub struct FileInfo {
 pub struct DuplicateEntry {
     pub file: FileInfo,
     pub match_type: MatchType,
+    pub group: usize,
 }
 
 impl DuplicateEntry {
-    pub fn new(file: &FileInfo, match_type: MatchType) -> Self {
-        Self { file: file.clone(), match_type }
+    pub fn new(file: &FileInfo, match_type: MatchType, group: usize) -> Self {
+        Self { file: file.clone(), match_type, group }
     }
 }
 
@@ -287,6 +288,7 @@ fn is_system_file(_e: &DirEntry) -> bool {
 }
 
 pub fn scan_dir(folder: &Path) -> Vec<FileInfo> {
+    let mut seen = std::collections::HashSet::<PathBuf>::new();
     WalkDir::new(folder)
         .into_iter()
         .filter_entry(|e| e.depth() == 0 || !should_skip_entry(e))
@@ -299,6 +301,10 @@ pub fn scan_dir(folder: &Path) -> Vec<FileInfo> {
             }
             let path = e.into_path();
             DocKind::from_path(&path)?;
+            let real = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !seen.insert(real) {
+                return None;
+            }
             let name = path.file_name()?.to_string_lossy().into_owned();
             let hash = content_hash(&path)?;
             Some(FileInfo { path, name, size, hash })
@@ -306,50 +312,109 @@ pub fn scan_dir(folder: &Path) -> Vec<FileInfo> {
         .collect()
 }
 
-pub fn compare(files: &[FileInfo]) -> Vec<DuplicateEntry> {
-    let mut by_name = HashMap::<&str, Vec<&FileInfo>>::new();
-    let mut by_content = HashMap::<[u8; 32], Vec<&FileInfo>>::new();
+fn find(parent: &mut [usize], mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
 
-    for f in files {
-        by_name.entry(f.name.as_str()).or_default().push(f);
-        by_content.entry(f.hash).or_default().push(f);
+pub fn compare(files: &[FileInfo]) -> Vec<DuplicateEntry> {
+    let mut by_name = HashMap::<&str, Vec<usize>>::new();
+    let mut by_content = HashMap::<[u8; 32], Vec<usize>>::new();
+
+    for (i, f) in files.iter().enumerate() {
+        by_name.entry(f.name.as_str()).or_default().push(i);
+        by_content.entry(f.hash).or_default().push(i);
     }
 
-    files
-        .iter()
-        .filter_map(|f| {
-            let mut full = false;
-            let mut name_only = false;
-            let mut content_only = false;
-
-            for &o in by_name.get(f.name.as_str()).into_iter().flatten() {
-                if o.path == f.path {
-                    continue;
-                }
-                if o.hash == f.hash {
-                    full = true;
-                } else {
-                    name_only = true;
-                }
+    let mut parent: Vec<usize> = (0..files.len()).collect();
+    for ids in by_name.values().chain(by_content.values()) {
+        for &i in &ids[1..] {
+            let (a, b) = (find(&mut parent, ids[0]), find(&mut parent, i));
+            if a != b {
+                parent[a] = b;
             }
+        }
+    }
 
-            for &o in by_content.get(&f.hash).into_iter().flatten() {
-                if o.path != f.path && o.name != f.name {
-                    content_only = true;
-                }
+    let mut entries: Vec<(usize, DuplicateEntry)> = Vec::new();
+    for (idx, f) in files.iter().enumerate() {
+        let mut full = false;
+        let mut name_only = false;
+        let mut content_only = false;
+
+        for &j in by_name.get(f.name.as_str()).into_iter().flatten() {
+            let o = &files[j];
+            if o.path == f.path {
+                continue;
             }
-
-            let kind = if full {
-                MatchType::Full
-            } else if content_only {
-                MatchType::Contents
-            } else if name_only {
-                MatchType::Name
+            if o.hash == f.hash {
+                full = true;
             } else {
-                return None;
-            };
+                name_only = true;
+            }
+        }
 
-            Some(DuplicateEntry::new(f, kind))
+        for &j in by_content.get(&f.hash).into_iter().flatten() {
+            let o = &files[j];
+            if o.path != f.path && o.name != f.name {
+                content_only = true;
+            }
+        }
+
+        let kind = if full {
+            MatchType::Full
+        } else if content_only {
+            MatchType::Contents
+        } else if name_only {
+            MatchType::Name
+        } else {
+            continue;
+        };
+
+        let root = find(&mut parent, idx);
+        entries.push((root, DuplicateEntry::new(f, kind, 0)));
+    }
+
+    let rank = |m: MatchType| match m {
+        MatchType::Full => 0,
+        MatchType::Contents => 1,
+        MatchType::Name => 2,
+    };
+    let mut group_key = HashMap::<usize, (u8, String)>::new();
+    for (root, e) in &entries {
+        let key = (rank(e.match_type), e.file.name.to_lowercase());
+        group_key
+            .entry(*root)
+            .and_modify(|k| {
+                if key < *k {
+                    *k = key.clone();
+                }
+            })
+            .or_insert(key);
+    }
+
+    entries.sort_by(|(ra, a), (rb, b)| {
+        group_key[ra]
+            .cmp(&group_key[rb])
+            .then(ra.cmp(rb))
+            .then(rank(a.match_type).cmp(&rank(b.match_type)))
+            .then_with(|| a.file.path.cmp(&b.file.path))
+    });
+
+    let mut number = 0;
+    let mut last_root = None;
+    entries
+        .into_iter()
+        .map(|(root, mut e)| {
+            if last_root != Some(root) {
+                number += 1;
+                last_root = Some(root);
+            }
+            e.group = number;
+            e
         })
         .collect()
 }
